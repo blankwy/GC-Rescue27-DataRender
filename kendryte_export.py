@@ -125,11 +125,20 @@ def collect_images(dataset_dir):
     images = sorted(path for path in images_dir.rglob("*") if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES)
     if not images:
         raise ValueError(f"没有在 {images_dir} 找到 JPG 或 PNG 图片")
-    if len(images) < MIN_IMAGES:
-        raise ValueError(f"平台训练至少需要 {MIN_IMAGES} 张图片，当前找到 {len(images)} 张")
-    if len(images) > MAX_IMAGES:
-        raise ValueError(f"平台最多接受 {MAX_IMAGES} 张图片，当前找到 {len(images)} 张")
     return images
+
+
+def read_image_objects(image_path, dataset_dir, class_names):
+    relative = image_path.relative_to(dataset_dir / "images")
+    split = relative.parts[0] if len(relative.parts) > 1 else "train"
+    label_path = dataset_dir / "labels" / split / f"{image_path.stem}.txt"
+    width, height = image_dimensions(image_path)
+    objects = []
+    if label_path.is_file():
+        for line_number, line in enumerate(label_path.read_text(encoding="utf-8").splitlines(), start=1):
+            if line.strip():
+                objects.append(label_to_object(line, class_names, width, height, label_path, line_number))
+    return width, height, objects
 
 
 def export_dataset(dataset_dir, archive_path):
@@ -139,11 +148,26 @@ def export_dataset(dataset_dir, archive_path):
         raise ValueError(f"数据集目录不存在：{dataset_dir}")
     class_names = read_class_names(dataset_dir)
     images = collect_images(dataset_dir)
-    output_labels = dataset_dir / "labels"
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     image_names = [path.name for path in images]
     if len(set(image_names)) != len(image_names):
         raise ValueError("不同 split 中存在重名图片，无法平铺到平台要求的 images 目录")
+
+    annotated_images = []
+    empty_count = 0
+    for image_path in images:
+        width, height, objects = read_image_objects(image_path, dataset_dir, class_names)
+        if objects:
+            annotated_images.append((image_path, width, height, objects))
+        else:
+            empty_count += 1
+    if len(annotated_images) < MIN_IMAGES:
+        raise ValueError(
+            f"移除 {empty_count} 张无目标图片后只剩 {len(annotated_images)} 张有效标注图片，"
+            f"平台训练至少需要 {MIN_IMAGES} 张"
+        )
+    if len(annotated_images) > MAX_IMAGES:
+        raise ValueError(f"平台最多接受 {MAX_IMAGES} 张有效标注图片，当前找到 {len(annotated_images)} 张")
 
     temporary_path = None
     try:
@@ -151,29 +175,28 @@ def export_dataset(dataset_dir, archive_path):
             temporary_path = Path(temp_file.name)
         with zipfile.ZipFile(temporary_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             archive.writestr("labels.txt", "\n".join(class_names) + "\n")
-            for index, image_path in enumerate(images, start=1):
-                relative = image_path.relative_to(dataset_dir / "images")
-                split = relative.parts[0] if len(relative.parts) > 1 else "train"
-                label_path = output_labels / split / f"{image_path.stem}.txt"
-                width, height = image_dimensions(image_path)
-                objects = []
-                if label_path.is_file():
-                    for line_number, line in enumerate(label_path.read_text(encoding="utf-8").splitlines(), start=1):
-                        if line.strip():
-                            objects.append(label_to_object(line, class_names, width, height, label_path, line_number))
+            for index, (image_path, width, height, objects) in enumerate(annotated_images, start=1):
                 image_name = image_path.name
                 archive.write(image_path, f"images/{image_name}")
                 archive.writestr(
                     f"xml/{image_path.stem}.xml",
                     make_voc_xml(image_name, f"images/{image_name}", width, height, objects),
                 )
-                print(f"[{index}/{len(images)}] 已转换 {image_name}", flush=True)
+                print(f"[{index}/{len(annotated_images)}] 已转换 {image_name}", flush=True)
 
         archive_size = temporary_path.stat().st_size
         if archive_size > MAX_ARCHIVE_BYTES:
             raise ValueError(f"压缩包为 {archive_size / 1024 / 1024:.1f} MB，超过平台 200 MB 限制")
         temporary_path.replace(archive_path)
-        summary = {"images": len(images), "classes": class_names, "archive_bytes": archive_size, "archive": str(archive_path)}
+        summary = {
+            "images": len(annotated_images),
+            "skipped_empty_images": empty_count,
+            "classes": class_names,
+            "archive_bytes": archive_size,
+            "archive": str(archive_path),
+        }
+        if empty_count:
+            print(f"已跳过 {empty_count} 张没有目标标注的图片", flush=True)
         print(json.dumps(summary, ensure_ascii=False), flush=True)
         return summary
     finally:

@@ -18,10 +18,10 @@ projects/<project-name>/
     train/
     val/
     test/
-  kendryte_dataset.zip
+  <project-name>__dataset.zip       # 选择勘智导出时生成
 ```
 
-`kendryte_dataset.zip` 仅在选择自动导出时出现。GUI 不会复用已存在的项目目录。测试渲染使用独立缓存目录 `projects/.previews/<project-name>/`，不会写入 `images/` 和 `labels/`。单独导出的 ZIP 也必须保存在 `projects/` 内。
+`projects/<project-name>__dataset.zip` 仅在选择自动导出时出现。ZIP 文件使用项目名前缀，避免不同项目导出时互相覆盖。GUI 不会复用已存在的项目目录。测试渲染使用独立缓存目录 `projects/.previews/<project-name>/`，不会写入 `images/` 和 `labels/`。单独导出的 ZIP 也必须保存在 `projects/` 内。
 
 ## YOLOv5 配置
 
@@ -33,7 +33,7 @@ class_id x_center y_center width height
 
 中心坐标与宽高都相对于图像宽高归一化到 0 到 1。类别 ID 与 `data.yaml` 中 `names` 列表下标一致。启用安全区识别后，类别顺序为四种目标类别、红色安全区、蓝色安全区。
 
-安全区框来自地面区域的四角投影，并裁切到图像范围。只有至少 55% 的投影面积位于图像内时才写入标签。安全区作为区域目标时，其矩形框可能包含区域内未着色的地面，并与安全区中的目标框重叠，这是区域检测的标注语义。画面边缘只露出一小部分的安全区会跳过标注。
+安全区框通过相机射线采样彩色垫片区域生成，只覆盖画面中实际可见的彩色部分。被围栏遮挡或画面外可见比例不足 35% 时跳过标签。安全区框可能与区域中的救援目标框重叠。
 
 ## 测试预览
 
@@ -50,6 +50,7 @@ labels.txt
 ```
 
 `labels.txt` 中类别顺序与 YOLO 数据集一致。平台上传时选择此 ZIP，不要上传整个项目目录的二次压缩包。
+没有任何目标的图片不会写入 ZIP，因为平台要求每张图片都能对应有效目标标注。导出前会按保留的图片数检查平台要求的 30 至 1000 张范围。
 
 ## Git 忽略策略
 

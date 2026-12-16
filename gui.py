@@ -34,10 +34,13 @@ main{max-width:1160px;margin:34px auto;padding:0 28px}.top{display:flex;align-it
 <div class="field"><label for="blender">Blender 可执行文件</label><input id="blender" value="blender"></div>
 <div class="field"><label for="samples">生成图片数量</label><input id="samples" type="number" min="1" value="200"></div>
 <div class="field"><label for="seed">随机种子</label><input id="seed" type="number" value="27"></div>
+<div class="field"><label for="coreCloseupPercent">核心目标近景比例（%）</label><input id="coreCloseupPercent" type="number" min="0" max="100" value="40"></div>
+<div class="field"><label for="targetFreePercent">无目标背景比例（%）</label><input id="targetFreePercent" type="number" min="0" max="100" value="10"></div>
 <div class="field"><label for="fov">水平视场角（度）</label><input id="fov" type="number" min="20" max="140" value="70"></div>
 <div class="field"><label for="spp">渲染采样数</label><input id="spp" type="number" min="1" value="64"></div>
 <div class="field" style="grid-column:1/-1"><label for="projectName">项目名称</label><input id="projectName" value="rescue-run-01" maxlength="80"></div>
 </div>
+<p class="hint">核心目标近景会让相机靠近真实尺寸的核心目标。无目标背景图用于减少场地线条和阴影误报，开启安全区识别时仍会标注安全区。</p>
 <div class="divider"></div><h2 class="section-title">相机、渲染与导出</h2><div class="fields">
 <div class="field"><label for="renderer">渲染器</label><select id="renderer"><option value="EEVEE">EEVEE（较快）</option><option value="CYCLES">Cycles（CPU）</option></select></div>
 <div class="field"><label for="imageFormat">图片格式</label><select id="imageFormat"><option value="JPEG">JPEG</option><option value="PNG">PNG</option></select></div>
@@ -50,23 +53,24 @@ main{max-width:1160px;margin:34px auto;padding:0 28px}.top{display:flex;align-it
 <div class="field"><label for="exposure">曝光补偿（EV）</label><input id="exposure" type="number" min="-3" max="2" step="0.1" value="-0.25"></div>
 <div class="field"><label for="exportFormat">数据集导出格式</label><select id="exportFormat"><option value="yolo">YOLOv5 数据集目录</option><option value="kendryte">勘智平台 Pascal VOC ZIP</option></select></div>
 <div class="field" style="grid-column:1/-1"><label for="classNames">目标类别名称（按顺序，用英文逗号分隔）</label><input id="classNames" value="ordinary_supply, core_supply, casualty, hazard"></div>
-<div class="field" style="grid-column:1/-1"><label for="targetColors">目标颜色（按类别顺序，4 个 #RRGGBB）</label><input id="targetColors" value="#28D612, #171717, #F54212, #1973E8"></div>
+<div class="field" style="grid-column:1/-1"><label for="targetColors">目标颜色（按类别顺序，4 个 #RRGGBB）</label><input id="targetColors" value="#28D612, #292929, #F54212, #1973E8"></div>
 <div class="field safety-name"><label for="redSafetyName">红色安全区类别</label><input id="redSafetyName" value="red_safety_zone"></div><div class="field safety-name"><label for="blueSafetyName">蓝色安全区类别</label><input id="blueSafetyName" value="blue_safety_zone"></div>
 </div>
 <label class="check"><input id="includeSafety" type="checkbox">把安全区作为额外检测类别（安全区内目标仍单独标注）</label>
 <label class="check"><input id="reuse" type="checkbox">使用现有 rescue_arena.blend 场景</label>
 <div class="divider"></div><div class="actions"><button class="button primary" id="start">开始生成</button><button class="button secondary" id="stop" disabled>停止任务</button><span class="status" id="status">空闲</span></div><p class="project-path" id="projectPath"></p><p class="hint error" id="error"></p></div>
-<aside class="side-stack"><div class="card"><h2 class="section-title">单张测试与标注预览</h2><p class="section-note">用当前参数渲染一张图，并叠加 YOLO 标注框。</p><div class="preview-frame"><div class="preview-state" id="previewState">点击“测试渲染”预览场景和标签框</div><canvas class="preview-canvas" id="previewCanvas" width="640" height="480" hidden></canvas></div><div class="actions" style="margin-top:14px"><button class="button secondary" id="testRender">测试渲染</button><span class="status" id="previewStatus"></span></div><p class="hint error" id="previewError"></p></div><div class="card"><h2 class="section-title">平台导出</h2><p class="section-note">将已有 YOLOv5 数据集转为勘智 Pascal VOC ZIP。</p><div class="fields"><div class="field" style="grid-column:1/-1"><label for="packageSource">YOLOv5 数据集目录</label><input id="packageSource" value="__OUTPUT__"></div><div class="field" style="grid-column:1/-1"><label for="packageOutput">ZIP 保存位置</label><input id="packageOutput" value="__ARCHIVE__"></div></div><div class="actions" style="margin-top:14px"><button class="button secondary" id="package">转换并导出 ZIP</button></div><p class="hint">ZIP 根目录包含 images、xml 和 labels.txt。</p></div><div class="card"><h2 class="section-title">任务日志</h2><div class="log" id="log">等待启动 Blender…</div></div></aside></section></main>
+<aside class="side-stack"><div class="card"><h2 class="section-title">单张测试与标注预览</h2><p class="section-note">用当前参数渲染一张图，并叠加 YOLO 标注框。</p><div class="preview-frame"><div class="preview-state" id="previewState">点击“测试渲染”预览场景和标签框</div><canvas class="preview-canvas" id="previewCanvas" width="640" height="480" hidden></canvas></div><div class="actions" style="margin-top:14px"><button class="button secondary" id="testRender">测试渲染</button><span class="status" id="previewStatus"></span></div><p class="hint error" id="previewError"></p></div><div class="card"><h2 class="section-title">平台导出</h2><p class="section-note">将已有 YOLOv5 数据集转为勘智 Pascal VOC ZIP。</p><div class="fields"><div class="field" style="grid-column:1/-1"><label for="packageSource">YOLOv5 数据集目录</label><input id="packageSource" value="__OUTPUT__"></div><div class="field" style="grid-column:1/-1"><label for="packageOutput">ZIP 保存位置</label><input id="packageOutput" value="__ARCHIVE__"></div></div><div class="actions" style="margin-top:14px"><button class="button secondary" id="package">转换并导出 ZIP</button></div><p class="hint">默认文件名为“项目名__dataset.zip”，ZIP 根目录包含 images、xml 和 labels.txt。</p></div><div class="card"><h2 class="section-title">任务日志</h2><div class="log" id="log">等待启动 Blender…</div></div></aside></section></main>
 <script>
 const $=id=>document.getElementById(id);let poller;
-let lastOutput='';async function refresh(){try{const r=await fetch('/api/status');const s=await r.json();$('log').textContent=s.log||'等待启动 Blender…';$('log').scrollTop=$('log').scrollHeight;$('status').textContent=s.running?'运行中':(s.finished?'已完成':'空闲');$('start').disabled=s.running;$('stop').disabled=!s.running;if(s.output){$('projectPath').textContent='项目目录：'+s.output;if(s.output!==lastOutput){$('packageSource').value=s.output;lastOutput=s.output;}}}catch(e){$('error').textContent='无法连接到本地生成服务';}}
-function renderSettings(){return {projectName:$('projectName').value,blender:$('blender').value,samples:$('samples').value,seed:$('seed').value,fov:$('fov').value,spp:$('spp').value,reuse:$('reuse').checked,renderer:$('renderer').value,imageFormat:$('imageFormat').value,width:$('width').value,height:$('height').value,cameraHeight:$('cameraHeight').value,heightSpread:$('heightSpread').value,lightStrength:$('lightStrength').value,exposure:$('exposure').value,exportFormat:$('exportFormat').value,classNames:$('classNames').value,targetColors:$('targetColors').value,redSafetyName:$('redSafetyName').value,blueSafetyName:$('blueSafetyName').value,includeSafety:$('includeSafety').checked};}
+let lastOutput='';let packageOutputEdited=false;function updatePackageFilename(){if(!packageOutputEdited){const name=$('projectName').value.trim()||'dataset';$('packageOutput').value=`__PROJECTS__/`+name+`__dataset.zip`;}}async function refresh(){try{const r=await fetch('/api/status');const s=await r.json();$('log').textContent=s.log||'等待启动 Blender…';$('log').scrollTop=$('log').scrollHeight;$('status').textContent=s.running?'运行中':(s.finished?'已完成':'空闲');$('start').disabled=s.running;$('stop').disabled=!s.running;if(s.output){$('projectPath').textContent='项目目录：'+s.output;if(s.output!==lastOutput){$('packageSource').value=s.output;lastOutput=s.output;}}}catch(e){$('error').textContent='无法连接到本地生成服务';}}
+function renderSettings(){return {projectName:$('projectName').value,blender:$('blender').value,samples:$('samples').value,seed:$('seed').value,coreCloseupPercent:$('coreCloseupPercent').value,targetFreePercent:$('targetFreePercent').value,fov:$('fov').value,spp:$('spp').value,reuse:$('reuse').checked,renderer:$('renderer').value,imageFormat:$('imageFormat').value,width:$('width').value,height:$('height').value,cameraHeight:$('cameraHeight').value,heightSpread:$('heightSpread').value,lightStrength:$('lightStrength').value,exposure:$('exposure').value,exportFormat:$('exportFormat').value,classNames:$('classNames').value,targetColors:$('targetColors').value,redSafetyName:$('redSafetyName').value,blueSafetyName:$('blueSafetyName').value,includeSafety:$('includeSafety').checked};}
 function drawPreview(result){const canvas=$('previewCanvas'),ctx=canvas.getContext('2d'),image=new Image();canvas.width=result.width;canvas.height=result.height;image.onload=()=>{ctx.drawImage(image,0,0,canvas.width,canvas.height);const lineWidth=Math.max(2,canvas.width/320);ctx.lineWidth=lineWidth;ctx.font=`${Math.max(12,canvas.width/48)}px sans-serif`;for(const box of result.boxes){const x=(box.x-box.w/2)*canvas.width,y=(box.y-box.h/2)*canvas.height,w=box.w*canvas.width,h=box.h*canvas.height,color=`hsl(${(box.id*71+15)%360} 82% 48%)`;ctx.strokeStyle=color;ctx.fillStyle=color;ctx.strokeRect(x,y,w,h);const label=result.names[box.id]||String(box.id);const labelWidth=ctx.measureText(label).width+10,labelHeight=Math.max(20,canvas.width/32);ctx.fillRect(x,y-labelHeight,labelWidth,labelHeight);ctx.fillStyle='#fff';ctx.fillText(label,x+5,y-5);}$('previewState').hidden=true;canvas.hidden=false;};image.src=`data:${result.mime};base64,${result.image}`;}
 $('start').onclick=async()=>{ $('error').textContent='';$('start').disabled=true;try{const r=await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(renderSettings())});const result=await r.json();if(!r.ok)$('error').textContent=result.error;await refresh();}catch(e){$('error').textContent='无法连接到本地生成服务';$('start').disabled=false;}};
 $('testRender').onclick=async()=>{$('previewError').textContent='';$('previewStatus').textContent='渲染中…';$('testRender').disabled=true;try{const r=await fetch('/api/test-render',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(renderSettings())});const result=await r.json();if(!r.ok)throw new Error(result.error);drawPreview(result);$('previewStatus').textContent=`${result.boxes.length} 个标注框`;}catch(e){$('previewError').textContent=e.message||'测试渲染失败';$('previewStatus').textContent='';}finally{$('testRender').disabled=false;}};
 $('package').onclick=async()=>{ $('error').textContent='';const payload={source:$('packageSource').value,output:$('packageOutput').value};const r=await fetch('/api/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const result=await r.json();if(!r.ok)$('error').textContent=result.error;await refresh();};
+$('projectName').addEventListener('input',updatePackageFilename);$('packageOutput').addEventListener('input',()=>{packageOutputEdited=true;});
 $('resolutionPreset').onchange=()=>{const [width,height]=$('resolutionPreset').value.split('x');if(width&&height){$('width').value=width;$('height').value=height;}};['width','height'].forEach(id=>$(id).oninput=()=>$('resolutionPreset').value='custom');$('includeSafety').onchange=()=>document.querySelectorAll('.safety-name').forEach(field=>field.hidden=!$('includeSafety').checked);$('includeSafety').onchange();$('stop').onclick=async()=>{await fetch('/api/stop',{method:'POST'});await refresh();};poller=setInterval(refresh,900);refresh();
-</script></body></html>""".replace("__OUTPUT__", str(DEFAULT_OUTPUT)).replace("__ARCHIVE__", str(PROJECTS_ROOT / "kendryte_dataset.zip"))
+</script></body></html>""".replace("__OUTPUT__", str(DEFAULT_OUTPUT)).replace("__ARCHIVE__", str(PROJECTS_ROOT / "rescue-run-01__dataset.zip")).replace("__PROJECTS__", str(PROJECTS_ROOT))
 
 
 def parse_render_settings(form):
@@ -78,6 +82,8 @@ def parse_render_settings(form):
     blender = form["blender"].strip()
     samples = int(form["samples"])
     seed = int(form["seed"])
+    core_closeup_percent = float(form["coreCloseupPercent"])
+    target_free_percent = float(form["targetFreePercent"])
     fov = float(form["fov"])
     spp = int(form["spp"])
     width = int(form["width"])
@@ -88,7 +94,8 @@ def parse_render_settings(form):
     exposure = float(form["exposure"])
     class_names = [name.strip() for name in form["classNames"].split(",")]
     target_colors = [color.strip() for color in form["targetColors"].split(",")]
-    if (not blender or samples < 1 or spp < 1 or not 20 <= fov <= 140
+    if (not blender or samples < 1 or spp < 1 or not 0 <= core_closeup_percent <= 100
+            or not 0 <= target_free_percent <= 100 or not 20 <= fov <= 140
             or not 64 <= width <= 8192 or not 64 <= height <= 8192
             or camera_height < 0.25 or not 0.05 <= height_spread <= 1.5
             or not 0.1 <= light_strength <= 1.5 or not -3 <= exposure <= 2
@@ -131,6 +138,8 @@ def parse_render_settings(form):
             "height": height,
             "camera_height": camera_height,
             "height_spread": height_spread,
+            "core_closeup_fraction": core_closeup_percent / 100,
+            "target_free_fraction": target_free_percent / 100,
             "light_strength": light_strength,
             "exposure": exposure,
             "class_names": class_names,
@@ -333,6 +342,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 output.mkdir()
                 command = build_blender_command(settings, output)
+                auto_export = None
+                if settings["export_format"] == "kendryte":
+                    auto_export = {
+                        "source": str(output),
+                        "output": str(PROJECTS_ROOT / f"{settings['project_name']}__dataset.zip"),
+                    }
                 environment = os.environ.copy()
                 environment.setdefault("ALSOFT_DRIVERS", "null")
                 process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE,
@@ -340,8 +355,7 @@ class Handler(BaseHTTPRequestHandler):
                                            env=environment)
                 job.update(process=process, log="$ " + " ".join(command) + "\n\n",
                            command=" ".join(command), finished=False,
-                           auto_export=({"source": str(output), "output": str(output / "kendryte_dataset.zip")}
-                                        if settings["export_format"] == "kendryte" else None),
+                           auto_export=auto_export,
                            config_file=None, output=str(output))
                 threading.Thread(target=tail_process, args=(process,), daemon=True).start()
             self.send_json(200, {"ok": True})

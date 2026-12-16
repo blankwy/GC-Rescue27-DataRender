@@ -1,6 +1,7 @@
 """Build the 2027 rescue arena and render a YOLOv5 detection dataset."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -22,7 +23,7 @@ CLASS_NAMES = ["ordinary_supply", "core_supply", "casualty", "hazard"]
 SAFETY_CLASS_NAMES = ["red_safety_zone", "blue_safety_zone"]
 CLASS_SPECS = [
     ("ordinary_supply", 0, 8, "cube", 0.04, (0.025, 0.68, 0.018, 1.0)),
-    ("core_supply", 1, 4, "tetrahedron", 0.04, (0.015, 0.018, 0.022, 1.0)),
+    ("core_supply", 1, 4, "tetrahedron", 0.04, (0.035, 0.035, 0.038, 1.0)),
     ("casualty", 2, 4, "box", (0.08, 0.04, 0.04), (1.0, 0.09, 0.008, 1.0)),
     ("hazard", 3, 4, "cube", 0.04, (0.012, 0.20, 0.78, 1.0)),
 ]
@@ -382,11 +383,18 @@ def place_targets(targets, rng, include_safety_class=False):
             break
 
 
-def set_camera_pose(camera, targets, rng, fov_degrees, estimated_height=0.75, height_spread=0.35):
-    focus = rng.choice(targets).location.copy()
+def set_camera_pose(camera, targets, rng, fov_degrees, estimated_height=0.75, height_spread=0.35,
+                    focus_target=None, focus_location=None, closeup=False):
+    if focus_target is not None:
+        focus = focus_target.location.copy()
+    elif focus_location is not None:
+        focus = focus_location.copy()
+    else:
+        focus = rng.choice(targets).location.copy()
     camera_height = max(0.25, rng.gauss(estimated_height, max(0.03, estimated_height * height_spread)))
+    distance_range = (0.16, 0.46) if closeup else (0.45, 1.15)
     for _ in range(40):
-        distance = rng.uniform(0.45, 1.15)
+        distance = rng.uniform(*distance_range)
         yaw = rng.uniform(0.0, math.tau)
         x = focus.x - math.cos(yaw) * distance
         y = focus.y - math.sin(yaw) * distance
@@ -425,36 +433,31 @@ def set_lighting(scene, rng, light_strength=0.8):
         light.rotation_euler = (target - light.location).to_track_quat("-Z", "Y").to_euler()
         temperature_shift = rng.uniform(-0.025, 0.025)
         light.data.color = (1.0, 1.0 + temperature_shift, 1.0 - temperature_shift)
-    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = rng.uniform(0.10, 0.20)
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = rng.uniform(0.24, 0.38)
 
 
 def projected_bbox(scene, camera, obj):
     bpy.context.view_layer.update()
-    local_corners = [Vector(corner) for corner in obj.bound_box]
-    world_corners = [obj.matrix_world @ corner for corner in local_corners]
+    local_vertices = [vertex.co.copy() for vertex in obj.data.vertices]
+    world_vertices = [obj.matrix_world @ vertex for vertex in local_vertices]
     camera_inverse = camera.matrix_world.inverted()
-    camera_points = [camera_inverse @ point for point in world_corners]
+    camera_points = [camera_inverse @ point for point in world_vertices]
     near_clip = camera.data.clip_start
     visible_points = [
-        point for point, camera_point in zip(world_corners, camera_points)
+        point for point, camera_point in zip(world_vertices, camera_points)
         if -camera_point.z >= near_clip
     ]
 
-    # Keep the part of a box that crosses the camera near plane. Rejecting the
-    # whole object when one corner is behind the plane caused visible edge
-    # targets to have no label in close-up views.
-    for first_index, first_corner in enumerate(local_corners):
-        for second_index in range(first_index + 1, len(local_corners)):
-            second_corner = local_corners[second_index]
-            changed_axes = sum(abs(first_corner[axis] - second_corner[axis]) > 1e-7 for axis in range(3))
-            if changed_axes != 1:
-                continue
-            first_depth = -camera_points[first_index].z
-            second_depth = -camera_points[second_index].z
-            if (first_depth < near_clip) == (second_depth < near_clip):
-                continue
-            amount = (near_clip - first_depth) / (second_depth - first_depth)
-            visible_points.append(world_corners[first_index].lerp(world_corners[second_index], amount))
+    # Clip real mesh edges at the near plane. Object bounding boxes invent
+    # corners for tetrahedra, which made their training boxes much too loose.
+    for edge in obj.data.edges:
+        first_index, second_index = edge.vertices
+        first_depth = -camera_points[first_index].z
+        second_depth = -camera_points[second_index].z
+        if (first_depth < near_clip) == (second_depth < near_clip):
+            continue
+        amount = (near_clip - first_depth) / (second_depth - first_depth)
+        visible_points.append(world_vertices[first_index].lerp(world_vertices[second_index], amount))
 
     if not visible_points:
         return None
@@ -468,68 +471,89 @@ def projected_bbox(scene, camera, obj):
     return ((x0 + x1) / 2, 1 - (y0 + y1) / 2, x1 - x0, y1 - y0)
 
 
-def projected_safety_bbox(scene, camera, obj, min_visible_fraction=0.55):
-    """Project the floor footprint and omit safety zones mostly outside the frame."""
+def projected_safety_bbox(scene, camera, label, min_visible_fraction=0.35, samples_per_axis=12):
+    """Box only camera-visible pixels that hit the colored safety-zone pads."""
     bpy.context.view_layer.update()
-    local_corners = [Vector(corner) for corner in obj.bound_box]
-    top_z = max(point.z for point in local_corners)
-    footprint = [point for point in local_corners if abs(point.z - top_z) < 1e-7]
-    if len(footprint) != 4:
+    pad_names = (f"safe_{label}_left", f"safe_{label}_right")
+    pad_objects = [bpy.data.objects.get(name) for name in pad_names]
+    pad_objects = [obj for obj in pad_objects if obj is not None]
+    if not pad_objects:
         return None
 
-    camera_inverse = camera.matrix_world.inverted()
-    projected = []
-    for point in footprint:
-        world_point = obj.matrix_world @ point
-        camera_point = camera_inverse @ world_point
-        if -camera_point.z < camera.data.clip_start:
-            return None
-        image_point = bpy_extras.object_utils.world_to_camera_view(scene, camera, world_point)
-        projected.append((image_point.x, image_point.y))
+    polygons = []
+    total_samples = 0
+    for pad in pad_objects:
+        top_z = max(vertex.co.z for vertex in pad.data.vertices)
+        top_vertices = [vertex for vertex in pad.data.vertices if abs(vertex.co.z - top_z) < 1e-7]
+        if len(top_vertices) < 4:
+            continue
+        corners = sorted(
+            (pad.matrix_world @ vertex.co for vertex in top_vertices),
+            key=lambda point: math.atan2(point.y - pad.location.y, point.x - pad.location.x),
+        )
+        projected = [bpy_extras.object_utils.world_to_camera_view(scene, camera, point)
+                     for point in corners]
+        if any(point.z <= 0 for point in projected):
+            continue
+        polygon = [(point.x, point.y) for point in projected]
+        x0 = min(point[0] for point in polygon)
+        x1 = max(point[0] for point in polygon)
+        y0 = min(point[1] for point in polygon)
+        y1 = max(point[1] for point in polygon)
+        if x1 <= 0 or x0 >= 1 or y1 <= 0 or y0 >= 1:
+            continue
+        polygons.append((pad.name, polygon, x0, x1, y0, y1))
 
-    def polygon_area(points):
-        return abs(sum(
-            points[index][0] * points[(index + 1) % len(points)][1]
-            - points[(index + 1) % len(points)][0] * points[index][1]
-            for index in range(len(points))
-        )) / 2 if len(points) >= 3 else 0.0
-
-    full_area = polygon_area(projected)
-    if full_area <= 1e-8:
+    if not polygons:
         return None
 
-    clipped = projected
-    for axis, boundary, keep_greater in (
-        (0, 0.0, True), (0, 1.0, False), (1, 0.0, True), (1, 1.0, False),
-    ):
-        if not clipped:
-            return None
-        result = []
-        previous = clipped[-1]
-        previous_inside = previous[axis] >= boundary if keep_greater else previous[axis] <= boundary
-        for current in clipped:
-            current_inside = current[axis] >= boundary if keep_greater else current[axis] <= boundary
-            if current_inside != previous_inside:
-                amount = (boundary - previous[axis]) / (current[axis] - previous[axis])
-                intersection = (
-                    previous[0] + amount * (current[0] - previous[0]),
-                    previous[1] + amount * (current[1] - previous[1]),
+    frame = camera.data.view_frame(scene=scene)
+    frame_x0 = min(point.x for point in frame)
+    frame_x1 = max(point.x for point in frame)
+    frame_y0 = min(point.y for point in frame)
+    frame_y1 = max(point.y for point in frame)
+    frame_z = sum(point.z for point in frame) / len(frame)
+    camera_origin = camera.matrix_world.translation
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    visible = []
+
+    for _name, polygon, x0, x1, y0, y1 in polygons:
+        for row in range(samples_per_axis):
+            y = y0 + (row + 0.5) * (y1 - y0) / samples_per_axis
+            for column in range(samples_per_axis):
+                x = x0 + (column + 0.5) * (x1 - x0) / samples_per_axis
+                inside = False
+                previous = polygon[-1]
+                for current in polygon:
+                    if ((current[1] > y) != (previous[1] > y)
+                            and x < (previous[0] - current[0]) * (y - current[1])
+                            / (previous[1] - current[1]) + current[0]):
+                        inside = not inside
+                    previous = current
+                if not inside:
+                    continue
+                total_samples += 1
+                if not 0 <= x <= 1 or not 0 <= y <= 1:
+                    continue
+                local_ray = Vector((
+                    frame_x0 + x * (frame_x1 - frame_x0),
+                    frame_y0 + y * (frame_y1 - frame_y0),
+                    frame_z,
+                ))
+                direction = (camera.matrix_world.to_3x3() @ local_ray).normalized()
+                hit, location, _normal, _face, hit_object, _matrix = scene.ray_cast(
+                    depsgraph, camera_origin, direction, distance=camera.data.clip_end
                 )
-                result.append(intersection)
-            if current_inside:
-                result.append(current)
-            previous = current
-            previous_inside = current_inside
-        clipped = result
+                if hit and hit_object.name in pad_names:
+                    projected_hit = bpy_extras.object_utils.world_to_camera_view(scene, camera, location)
+                    visible.append((projected_hit.x, projected_hit.y))
 
-    visible_area = polygon_area(clipped)
-    if visible_area / full_area < min_visible_fraction:
+    if not visible or len(visible) / max(1, total_samples) < min_visible_fraction:
         return None
-
-    x0 = min(point[0] for point in clipped)
-    x1 = max(point[0] for point in clipped)
-    y0 = min(point[1] for point in clipped)
-    y1 = max(point[1] for point in clipped)
+    x0 = min(point[0] for point in visible)
+    x1 = max(point[0] for point in visible)
+    y0 = min(point[1] for point in visible)
+    y1 = max(point[1] for point in visible)
     if x1 <= x0 or y1 <= y0:
         return None
     return ((x0 + x1) / 2, 1 - (y0 + y1) / 2, x1 - x0, y1 - y0)
@@ -545,9 +569,10 @@ def projected_labels(scene, targets, include_safety_class=False, class_names=Non
     if include_safety_class:
         for obj in scene.objects:
             if obj.name.startswith("safe_") and obj.name.endswith("_base"):
-                bbox = projected_safety_bbox(scene, scene.camera, obj)
+                label = "north" if "north" in obj.name else "south"
+                bbox = projected_safety_bbox(scene, scene.camera, label)
                 if bbox:
-                    safety_class_id = len(CLASS_SPECS) + (0 if "north" in obj.name else 1)
+                    safety_class_id = len(CLASS_SPECS) + (0 if label == "north" else 1)
                     labels.append((safety_class_id, *bbox))
     return labels
 
@@ -640,8 +665,20 @@ def render_dataset(args, targets, preview_only=False):
 
     camera = scene.camera
     sample_count = 1 if preview_only else args.samples
+    project_name = str(config.get("project_name", output_dir.name))
+    project_slug = "".join(character for character in project_name if character.isalnum() or character in "-_.")
+    project_slug = project_slug.strip("._") or "rescue"
+    core_closeup_fraction = float(config.get("core_closeup_fraction", 0.4))
+    target_free_fraction = float(config.get("target_free_fraction", 0.1))
+    if not 0.0 <= core_closeup_fraction <= 1.0 or not 0.0 <= target_free_fraction <= 1.0:
+        raise SystemExit("core_closeup_fraction and target_free_fraction must be between 0 and 1")
+    core_targets = [target for target in targets if int(target.get("class_id", -1)) == 1]
+    if not core_targets and core_closeup_fraction:
+        print("No core_supply object found; core close-up sampling is disabled", flush=True)
+
     for index in range(sample_count):
-        sample_seed = args.seed + index
+        seed_material = f"{args.seed}:{project_name}:{index}".encode("utf-8")
+        sample_seed = int.from_bytes(hashlib.blake2b(seed_material, digest_size=8).digest(), "big")
         rng = random.Random(sample_seed)
         suffix = ".png" if image_format == "PNG" else ".jpg"
         if preview_only:
@@ -649,26 +686,49 @@ def render_dataset(args, targets, preview_only=False):
             image_path = output_dir / f"preview{suffix}"
             label_path = output_dir / "preview.txt"
         else:
-            split = "val" if sample_seed % 5 == 0 else "train"
-            filename = f"rescue_{sample_seed:06d}"
+            split = "val" if index % 5 == 0 else "train"
+            filename = f"{project_slug}_{index + 1:06d}"
             image_path = output_dir / "images" / split / f"{filename}{suffix}"
             label_path = output_dir / "labels" / split / f"{filename}.txt"
             if image_path.exists() and label_path.exists() and not args.overwrite:
                 continue
 
         place_targets(targets, rng, config.get("include_safety_class", False))
+        target_free = not preview_only and rng.random() < target_free_fraction
+        core_closeup = (
+            not target_free and bool(core_targets)
+            and rng.random() < core_closeup_fraction
+        )
+        if target_free:
+            for target in targets:
+                target.hide_render = True
+            focus_location = Vector((rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0), 0.0))
+        else:
+            for target in targets:
+                target.hide_render = False
+            focus_location = None
+        focus_target = rng.choice(core_targets) if core_closeup else None
         set_camera_pose(camera, targets, rng, args.fov,
                         float(config.get("camera_height", 0.75)),
-                        float(config.get("height_spread", 0.35)))
+                        float(config.get("height_spread", 0.35)),
+                        focus_target=focus_target,
+                        focus_location=focus_location,
+                        closeup=core_closeup)
         set_lighting(scene, rng, float(config.get("light_strength", 0.8)))
         scene.render.filepath = str(image_path.with_suffix(""))
-        bpy.ops.render.render(write_still=True)
-        labels = projected_labels(scene, targets, config.get("include_safety_class", False), class_names)
+        try:
+            bpy.ops.render.render(write_still=True)
+        finally:
+            for target in targets:
+                target.hide_render = False
+        visible_targets = [] if target_free else targets
+        labels = projected_labels(scene, visible_targets, config.get("include_safety_class", False), class_names)
         label_path.write_text(
             "".join(f"{class_id} {x:.6f} {y:.6f} {width:.6f} {height:.6f}\n" for class_id, x, y, width, height in labels),
             encoding="utf-8",
         )
-        print(f"[{index + 1}/{sample_count}] {split}/{image_path.name}: {len(labels)} visible targets")
+        sample_kind = "target-free" if target_free else ("core close-up" if core_closeup else "full scene")
+        print(f"[{index + 1}/{sample_count}] {split}/{image_path.name}: {len(labels)} labels ({sample_kind})")
 
 
 def main():

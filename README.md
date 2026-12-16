@@ -18,7 +18,7 @@ GUI 会在浏览器打开 `http://127.0.0.1:8765`。在界面中填写项目名�
 
 ## 项目输出
 
-每个项目写入 `projects/项目名称/`。目录已存在时工具会停止并提示换一个名称，防止覆盖已有数据。正式项目包括参数快照、Blender 场景、YOLO 数据集和可选的勘智 ZIP。
+每个项目写入 `projects/项目名称/`。目录已存在时工具会停止并提示换一个名称，防止覆盖已有数据。正式项目包括参数快照、Blender 场景和 YOLO 数据集。选择勘智导出时，另在 `projects/` 下创建带项目名前缀的 ZIP。
 
 ```text
 projects/
@@ -29,7 +29,7 @@ projects/
     classes.txt
     images/{train,val,test}/
     labels/{train,val,test}/
-    kendryte_dataset.zip        # 选择勘智导出时生成
+  demo-run__dataset.zip
 ```
 
 测试渲染文件暂存于 `projects/.previews/项目名称/`，不会进入正式数据集目录。所有 `projects/` 内容均被 Git 忽略，提交私有仓库时不会把本地合成结果传上去。
@@ -38,9 +38,9 @@ projects/
 
 默认类别顺序为 `ordinary_supply`、`core_supply`、`casualty`、`hazard`。开启安全区识别后，红色安全区和蓝色安全区分别追加为 `red_safety_zone`、`blue_safety_zone`。位于安全区内的救援目标仍保留各自类别标注。
 
-安全区类别标注的是地面区域的俯视投影范围。区域被画面边缘裁切且可见面积低于 55% 时会跳过该区域标签，避免给大块画外区域生成误导框。安全区是区域目标，YOLO 矩形框会包含区域内部未着色的地面，也可能与区域内物资框重叠。
+安全区类别只标注相机射线实际可见的彩色垫片区域。被围栏遮挡或画面外可见比例不足 35% 时会跳过标签，框不会套住整块安全区地面。安全区框仍可能与区域内物资框重叠。
 
-类别 ID 顺序写入 `data.yaml` 与 `classes.txt`。YOLO 标签采用归一化的 `class_id x_center y_center width height` 格式。目标物体使用变换后的三维包围盒投影，安全区使用地面区域四角投影并裁切到画面。
+类别 ID 顺序写入 `data.yaml` 与 `classes.txt`。YOLO 标签采用归一化的 `class_id x_center y_center width height` 格式。普通目标框根据网格真实顶点投影，安全区框根据射线命中的可见彩色垫片生成。
 
 ## 分辨率
 
@@ -59,7 +59,7 @@ blender -b --python rescue_synth.py -- --samples 10 --seed 27 --output projects/
 可将项目转换为勘智 Pascal VOC ZIP：
 
 ```bash
-python3 kendryte_export.py --source projects/cli-demo --output projects/kendryte_dataset.zip
+python3 kendryte_export.py --source projects/cli-demo --output projects/cli-demo__dataset.zip
 ```
 
 平台压缩包根目录包含 `images/`、`xml/` 和 `labels.txt`。格式细节见 [docs/PROJECT_FORMAT.md](docs/PROJECT_FORMAT.md)。
