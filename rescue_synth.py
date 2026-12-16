@@ -22,10 +22,10 @@ IMAGE_HEIGHT = 480
 CLASS_NAMES = ["ordinary_supply", "core_supply", "casualty", "hazard"]
 SAFETY_CLASS_NAMES = ["red_safety_zone", "blue_safety_zone"]
 CLASS_SPECS = [
-    ("ordinary_supply", 0, 8, "cube", 0.04, (0.025, 0.68, 0.018, 1.0)),
-    ("core_supply", 1, 4, "tetrahedron", 0.04, (0.035, 0.035, 0.038, 1.0)),
-    ("casualty", 2, 4, "box", (0.08, 0.04, 0.04), (1.0, 0.09, 0.008, 1.0)),
-    ("hazard", 3, 4, "cube", 0.04, (0.012, 0.20, 0.78, 1.0)),
+    ("ordinary_supply", 0, 8, "cube", 0.04, (0.001821, 0.287441, 0.074214, 1.0)),
+    ("core_supply", 1, 4, "tetrahedron", 0.04, (0.002428, 0.003035, 0.004025, 1.0)),
+    ("casualty", 2, 4, "box", (0.08, 0.04, 0.04), (0.896269, 0.063010, 0.0, 1.0)),
+    ("hazard", 3, 4, "cube", 0.04, (0.111932, 0.508881, 0.708376, 1.0)),
 ]
 
 
@@ -58,16 +58,15 @@ def hex_to_linear_rgba(color):
 
 
 def apply_target_colors(config):
-    colors = config.get("target_colors")
-    if not colors:
-        return
-    material_names = (
+    target_material_names = (
         "target_ordinary_green",
         "target_core_black",
         "target_casualty_orange",
         "target_hazard_blue",
     )
-    for material_name, color in zip(material_names, colors):
+    material_colors = list(zip(target_material_names, config.get("target_colors", [])))
+    material_colors.extend(zip(("safe_red", "safe_blue"), config.get("safety_colors", [])))
+    for material_name, color in material_colors:
         material = bpy.data.materials.get(material_name)
         if material is None:
             continue
@@ -76,7 +75,9 @@ def apply_target_colors(config):
         for node in material.node_tree.nodes:
             if node.type == "BSDF_PRINCIPLED":
                 node.inputs["Base Color"].default_value = rgba
-                break
+            elif node.type == "VALTORGB":
+                node.color_ramp.elements[0].color = tuple(channel * 0.94 for channel in rgba[:3]) + (rgba[3],)
+                node.color_ramp.elements[1].color = tuple(channel * 1.03 for channel in rgba[:3]) + (rgba[3],)
 
 
 def add_floor_texture(material):
