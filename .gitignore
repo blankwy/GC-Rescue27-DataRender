@@ -1,0 +1,14 @@
+# Generated projects, test renders and training data
+/projects/*
+!/projects/.gitkeep
+/dataset/
+/kendryte_dataset/
+/kendryte_dataset.zip
+
+# Local Python and Blender artifacts
+__pycache__/
+*.py[cod]
+*.blend1
+*.blend2
+*.blend@
+*.tmp
