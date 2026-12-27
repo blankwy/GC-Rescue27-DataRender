@@ -1,6 +1,8 @@
 """Local browser GUI for the Blender rescue dataset generator."""
 
 import base64
+import argparse
+import errno
 import json
 import os
 import re
@@ -29,19 +31,38 @@ PAGE = r"""<!doctype html>
 main{max-width:1160px;margin:34px auto;padding:0 28px}.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px;padding-bottom:20px;border-bottom:1px solid var(--line)}h1{font-size:27px;letter-spacing:-.035em;margin:0;font-weight:650}.engine{color:var(--muted);font-size:13px}
 .layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,.8fr);gap:18px;align-items:start}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:22px;box-shadow:0 2px 8px #24364a08}.fields{display:grid;grid-template-columns:1fr 1fr;gap:16px 18px}.field label{display:block;color:#354252;font-size:12px;font-weight:600;margin-bottom:6px}.field input,.field select{width:100%;background:#fff;color:var(--text);border:1px solid #cbd4de;border-radius:7px;padding:10px 11px;font:13px "DM Sans","Noto Sans CJK SC",sans-serif;min-height:40px}.field input:focus,.field select:focus{outline:3px solid #165dca24;border-color:var(--accent)}.check{display:flex;gap:10px;align-items:center;margin-top:13px;color:#354252;font-size:13px}.check input{accent-color:var(--accent);width:16px;height:16px}.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.button{border:1px solid transparent;border-radius:7px;padding:10px 15px;font-weight:650;font-size:13px;cursor:pointer;transition:background .15s,border-color .15s}.primary{background:var(--accent);color:white}.primary:hover{background:#104da9}.secondary{background:white;border-color:var(--line);color:#354252}.secondary:hover{background:var(--soft)}button:disabled{opacity:.45;cursor:default}.status{color:var(--muted);font-size:12px;margin-left:auto}.log{height:230px;overflow:auto;background:#111a24;border:1px solid #263748;border-radius:8px;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;color:#d5e2ef;font:12px/1.6 "IBM Plex Mono",monospace}.hint{color:var(--muted);font-size:12px;margin:10px 0 0}.error{color:#b42318}.section-title{font-size:15px;font-weight:650;margin:0 0 15px}.section-note{color:var(--muted);font-size:12px;margin:-9px 0 17px}.divider{height:1px;background:var(--line);margin:21px 0}.side-stack{display:grid;gap:18px}.project-path{color:#344456;font:12px/1.5 "IBM Plex Mono",monospace;overflow-wrap:anywhere;margin:12px 0 0}.preview-frame{aspect-ratio:4/3;overflow:hidden;border-radius:8px;background:#edf1f5;border:1px solid var(--line);position:relative}.preview-canvas{width:100%;height:100%;display:block}.preview-canvas[hidden],.preview-state[hidden]{display:none}.preview-state{position:absolute;inset:0;display:grid;place-items:center;padding:22px;text-align:center;color:var(--muted);font-size:13px}@media(max-width:760px){main{margin:20px auto;padding:0 15px}.layout,.fields{grid-template-columns:1fr}.top{align-items:flex-start;gap:12px}.engine{max-width:150px;text-align:right}}
 .color-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px}.color-item>label{display:block;color:#354252;font-size:12px;font-weight:600;margin-bottom:6px}.color-control{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px}.color-control input[type=color]{width:44px;height:40px;padding:3px;cursor:pointer}.color-control input[type=text]{font:13px "IBM Plex Mono",monospace;text-transform:uppercase}.color-control input[type=text].invalid{border-color:#b42318;outline-color:#b4231824}@media(max-width:760px){.color-grid{grid-template-columns:1fr}}
+.sampling-settings{margin-top:18px;border:1px solid var(--line);border-radius:8px;padding:12px 14px}.sampling-settings summary{cursor:pointer;color:#354252;font-weight:650}.sampling-settings .fields{margin-top:14px}.scenario-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px}.scenario-grid .check{margin-top:6px}.sampling-settings .hint{margin-top:6px}
 </style></head><body><main>
 <header class="top"><h1>GC-Rescue27-DataRender</h1><div class="engine">GC2093 · YOLOv5</div></header>
 <section class="layout"><div class="card"><h2 class="section-title">生成设置</h2><p class="section-note">每次运行会创建独立项目目录，保存图片、标注和本次参数。</p><div class="fields">
 <div class="field"><label for="blender">Blender 可执行文件</label><input id="blender" value="blender"></div>
 <div class="field"><label for="samples">生成图片数量</label><input id="samples" type="number" min="1" value="200"></div>
 <div class="field"><label for="seed">随机种子</label><input id="seed" type="number" value="27"></div>
-<div class="field"><label for="coreCloseupPercent">核心目标近景比例（%）</label><input id="coreCloseupPercent" type="number" min="0" max="100" value="40"></div>
+<div class="field"><label for="coreCloseupPercent">各类目标近景比例（%）</label><input id="coreCloseupPercent" type="number" min="0" max="100" value="40"></div>
 <div class="field"><label for="targetFreePercent">无目标背景比例（%）</label><input id="targetFreePercent" type="number" min="0" max="100" value="10"></div>
 <div class="field"><label for="fov">水平视场角（度）</label><input id="fov" type="number" min="20" max="140" value="70"></div>
 <div class="field"><label for="spp">渲染采样数</label><input id="spp" type="number" min="1" value="64"></div>
 <div class="field" style="grid-column:1/-1"><label for="projectName">项目名称</label><input id="projectName" value="rescue-run-01" maxlength="80"></div>
 </div>
 <p class="hint">核心目标近景会让相机靠近真实尺寸的核心目标。无目标背景图用于减少场地线条和阴影误报，开启安全区识别时仍会标注安全区。</p>
+<details class="sampling-settings"><summary>类别覆盖与易混淆场景</summary><div class="fields">
+<div class="field"><label for="ordinaryCoverage">普通物资画面覆盖目标（%）</label><input id="ordinaryCoverage" type="number" min="0" max="100" value="55"></div>
+<div class="field"><label for="coreCoverage">核心目标画面覆盖目标（%）</label><input id="coreCoverage" type="number" min="0" max="100" value="55"></div>
+<div class="field"><label for="casualtyCoverage">伤员目标画面覆盖目标（%）</label><input id="casualtyCoverage" type="number" min="0" max="100" value="55"></div>
+<div class="field"><label for="hazardCoverage">危险目标画面覆盖目标（%）</label><input id="hazardCoverage" type="number" min="0" max="100" value="70"></div>
+<div class="field"><label for="hardCasePercent">易混淆场景占比（%）</label><input id="hardCasePercent" type="number" min="0" max="60" value="25"></div>
+<div class="field"><label for="colorNoisePercent">同类颜色扰动（%）</label><input id="colorNoisePercent" type="number" min="0" max="20" step="1" value="6"></div>
+<div class="field" style="grid-column:1/-1"><label>专门场景</label><div class="scenario-grid">
+<label class="check"><input id="caseCasualtyRed" type="checkbox" checked>橘色伤员放入红安全区</label>
+<label class="check"><input id="caseHazardBlue" type="checkbox" checked>浅蓝危险目标放入蓝安全区</label>
+<label class="check"><input id="caseHazardGreen" type="checkbox" checked>浅蓝危险目标靠近绿色物资</label>
+<label class="check"><input id="caseCoreDark" type="checkbox">黑色核心目标处于较暗光照</label>
+<label class="check"><input id="caseOrdinaryCasualty" type="checkbox" checked>绿色物资与橘色目标成对出现</label>
+<label class="check"><input id="caseOrdinaryHazard" type="checkbox" checked>绿色物资与浅蓝目标成对出现</label>
+<label class="check"><input id="caseCasualtyHazard" type="checkbox" checked>橘色目标与浅蓝目标成对出现</label>
+<label class="check"><input id="caseCoreOrdinary" type="checkbox" checked>黑色核心目标与绿色物资成对出现</label>
+</div></div>
+</div><p class="hint">覆盖目标按含目标图片数估算。生成器会优先把尚未达目标覆盖率的类别放到视野中心附近，近景比例会按四类分别补齐。颜色扰动只在各类别基准色附近浮动，不跨越其他类别的典型颜色。结束后查看 sampling_report.json 核对类别组合、尺度分布和实际覆盖率。</p></details>
 <div class="divider"></div><h2 class="section-title">相机、渲染与导出</h2><div class="fields">
 <div class="field"><label for="renderer">渲染器</label><select id="renderer"><option value="EEVEE">EEVEE（较快）</option><option value="CYCLES">Cycles（CPU）</option></select></div>
 <div class="field"><label for="imageFormat">图片格式</label><select id="imageFormat"><option value="JPEG">JPEG</option><option value="PNG">PNG</option></select></div>
@@ -51,6 +72,7 @@ main{max-width:1160px;margin:34px auto;padding:0 28px}.top{display:flex;align-it
 <div class="field"><label for="cameraHeight">相机估计高度（米）</label><input id="cameraHeight" type="number" min="0.25" step="0.05" value="0.75"></div>
 <div class="field"><label for="heightSpread">高度变化比例</label><input id="heightSpread" type="number" min="0.05" max="1.5" step="0.05" value="0.35"></div>
 <div class="field"><label for="lightStrength">光照强度比例</label><input id="lightStrength" type="number" min="0.1" max="1.5" step="0.05" value="0.8"></div>
+<div class="field"><label for="lightVariation">光照变化幅度（%）</label><input id="lightVariation" type="number" min="0" max="60" step="5" value="20"></div>
 <div class="field"><label for="exposure">曝光补偿（EV）</label><input id="exposure" type="number" min="-3" max="2" step="0.1" value="-0.25"></div>
 <div class="field"><label for="exportFormat">数据集导出格式</label><select id="exportFormat"><option value="yolo">YOLOv5 数据集目录</option><option value="kendryte">勘智平台 Pascal VOC ZIP</option></select></div>
 <div class="field" style="grid-column:1/-1"><label for="classNames">目标类别名称（按顺序，用英文逗号分隔）</label><input id="classNames" value="ordinary_supply, core_supply, casualty, hazard"></div>
@@ -71,7 +93,7 @@ main{max-width:1160px;margin:34px auto;padding:0 28px}.top{display:flex;align-it
 <script>
 const $=id=>document.getElementById(id);let poller;
 let lastOutput='';let packageOutputEdited=false;function updatePackageFilename(){if(!packageOutputEdited){const name=$('projectName').value.trim()||'dataset';$('packageOutput').value=`__PROJECTS__/`+name+`__dataset.zip`;}}async function refresh(){try{const r=await fetch('/api/status');const s=await r.json();$('log').textContent=s.log||'等待启动 Blender…';$('log').scrollTop=$('log').scrollHeight;$('status').textContent=s.running?'运行中':(s.finished?'已完成':'空闲');$('start').disabled=s.running;$('stop').disabled=!s.running;if(s.output){$('projectPath').textContent='项目目录：'+s.output;if(s.output!==lastOutput){$('packageSource').value=s.output;lastOutput=s.output;}}}catch(e){$('error').textContent='无法连接到本地生成服务';}}
-function renderSettings(){const targetColorIds=['ordinaryColorHex','coreColorHex','casualtyColorHex','hazardColorHex'];return {projectName:$('projectName').value,blender:$('blender').value,samples:$('samples').value,seed:$('seed').value,coreCloseupPercent:$('coreCloseupPercent').value,targetFreePercent:$('targetFreePercent').value,fov:$('fov').value,spp:$('spp').value,reuse:$('reuse').checked,renderer:$('renderer').value,imageFormat:$('imageFormat').value,width:$('width').value,height:$('height').value,cameraHeight:$('cameraHeight').value,heightSpread:$('heightSpread').value,lightStrength:$('lightStrength').value,exposure:$('exposure').value,exportFormat:$('exportFormat').value,classNames:$('classNames').value,targetColors:targetColorIds.map(id=>$(id).value).join(', '),redSafetyColor:$('redSafetyColor').value,blueSafetyColor:$('blueSafetyColor').value,redSafetyName:$('redSafetyName').value,blueSafetyName:$('blueSafetyName').value,includeSafety:$('includeSafety').checked};}
+function renderSettings(){const targetColorIds=['ordinaryColorHex','coreColorHex','casualtyColorHex','hazardColorHex'];return {projectName:$('projectName').value,blender:$('blender').value,samples:$('samples').value,seed:$('seed').value,coreCloseupPercent:$('coreCloseupPercent').value,targetFreePercent:$('targetFreePercent').value,coveragePercent:['ordinaryCoverage','coreCoverage','casualtyCoverage','hazardCoverage'].map(id=>$(id).value),hardCasePercent:$('hardCasePercent').value,colorNoisePercent:$('colorNoisePercent').value,hardCaseScenarios:[['caseCasualtyRed','casualty_red_zone'],['caseHazardBlue','hazard_blue_zone'],['caseHazardGreen','hazard_near_ordinary'],['caseCoreDark','core_low_light'],['caseOrdinaryCasualty','ordinary_casualty_pair'],['caseOrdinaryHazard','ordinary_hazard_pair'],['caseCasualtyHazard','casualty_hazard_pair'],['caseCoreOrdinary','core_ordinary_pair']].filter(([id])=>$(id).checked).map(([,scenario])=>scenario),fov:$('fov').value,spp:$('spp').value,reuse:$('reuse').checked,renderer:$('renderer').value,imageFormat:$('imageFormat').value,width:$('width').value,height:$('height').value,cameraHeight:$('cameraHeight').value,heightSpread:$('heightSpread').value,lightStrength:$('lightStrength').value,lightVariation:$('lightVariation').value,exposure:$('exposure').value,exportFormat:$('exportFormat').value,classNames:$('classNames').value,targetColors:targetColorIds.map(id=>$(id).value).join(', '),redSafetyColor:$('redSafetyColor').value,blueSafetyColor:$('blueSafetyColor').value,redSafetyName:$('redSafetyName').value,blueSafetyName:$('blueSafetyName').value,includeSafety:$('includeSafety').checked};}
 function bindColorPicker(hexId,pickerId){const hex=$(hexId),picker=$(pickerId);picker.addEventListener('input',()=>{hex.value=picker.value.toUpperCase();hex.classList.remove('invalid');});hex.addEventListener('input',()=>{const valid=/^#[0-9a-fA-F]{6}$/.test(hex.value);hex.classList.toggle('invalid',!valid);if(valid)picker.value=hex.value;});}
 [['ordinaryColorHex','ordinaryColorPicker'],['coreColorHex','coreColorPicker'],['casualtyColorHex','casualtyColorPicker'],['hazardColorHex','hazardColorPicker'],['redSafetyColor','redSafetyColorPicker'],['blueSafetyColor','blueSafetyColorPicker']].forEach(([hexId,pickerId])=>bindColorPicker(hexId,pickerId));
 function drawPreview(result){const canvas=$('previewCanvas'),ctx=canvas.getContext('2d'),image=new Image();canvas.width=result.width;canvas.height=result.height;image.onload=()=>{ctx.drawImage(image,0,0,canvas.width,canvas.height);const lineWidth=Math.max(2,canvas.width/320);ctx.lineWidth=lineWidth;ctx.font=`${Math.max(12,canvas.width/48)}px sans-serif`;for(const box of result.boxes){const x=(box.x-box.w/2)*canvas.width,y=(box.y-box.h/2)*canvas.height,w=box.w*canvas.width,h=box.h*canvas.height,color=`hsl(${(box.id*71+15)%360} 82% 48%)`;ctx.strokeStyle=color;ctx.fillStyle=color;ctx.strokeRect(x,y,w,h);const label=result.names[box.id]||String(box.id);const labelWidth=ctx.measureText(label).width+10,labelHeight=Math.max(20,canvas.width/32);ctx.fillRect(x,y-labelHeight,labelWidth,labelHeight);ctx.fillStyle='#fff';ctx.fillText(label,x+5,y-5);}$('previewState').hidden=true;canvas.hidden=false;};image.src=`data:${result.mime};base64,${result.image}`;}
@@ -94,6 +116,20 @@ def parse_render_settings(form):
     seed = int(form["seed"])
     core_closeup_percent = float(form["coreCloseupPercent"])
     target_free_percent = float(form["targetFreePercent"])
+    coverage_percent = [
+        float(value) for value in form.get("coveragePercent", [55, 55, 55, 70])
+    ]
+    hard_case_percent = float(form.get("hardCasePercent", 25))
+    color_noise_percent = float(form.get("colorNoisePercent", 6))
+    hard_case_scenarios = list(form.get("hardCaseScenarios", [
+        "casualty_red_zone",
+        "hazard_blue_zone",
+        "hazard_near_ordinary",
+        "ordinary_casualty_pair",
+        "ordinary_hazard_pair",
+        "casualty_hazard_pair",
+        "core_ordinary_pair",
+    ]))
     fov = float(form["fov"])
     spp = int(form["spp"])
     width = int(form["width"])
@@ -101,15 +137,21 @@ def parse_render_settings(form):
     camera_height = float(form["cameraHeight"])
     height_spread = float(form["heightSpread"])
     light_strength = float(form["lightStrength"])
+    light_variation = float(form.get("lightVariation", 20))
     exposure = float(form["exposure"])
     class_names = [name.strip() for name in form["classNames"].split(",")]
     target_colors = [color.strip() for color in form["targetColors"].split(",")]
     safety_colors = [form["redSafetyColor"].strip(), form["blueSafetyColor"].strip()]
     if (not blender or samples < 1 or spp < 1 or not 0 <= core_closeup_percent <= 100
             or not 0 <= target_free_percent <= 100 or not 20 <= fov <= 140
+            or len(coverage_percent) != 4
+            or any(not 0 <= percent <= 100 for percent in coverage_percent)
+            or not 0 <= hard_case_percent <= 60
+            or not 0 <= color_noise_percent <= 20
             or not 64 <= width <= 8192 or not 64 <= height <= 8192
             or camera_height < 0.25 or not 0.05 <= height_spread <= 1.5
-            or not 0.1 <= light_strength <= 1.5 or not -3 <= exposure <= 2
+            or not 0.1 <= light_strength <= 1.5 or not 0 <= light_variation <= 60
+            or not -3 <= exposure <= 2
             or len(class_names) != 4 or any(not name for name in class_names)
             or len(target_colors) != 4
             or any(not re.fullmatch(r"#[0-9a-fA-F]{6}", color) for color in target_colors)
@@ -124,6 +166,18 @@ def parse_render_settings(form):
         raise ValueError("图片格式或渲染器选项无效")
     if export_format not in {"yolo", "kendryte"}:
         raise ValueError("数据集导出格式无效")
+    valid_scenarios = {
+        "casualty_red_zone",
+        "hazard_blue_zone",
+        "hazard_near_ordinary",
+        "core_low_light",
+        "ordinary_casualty_pair",
+        "ordinary_hazard_pair",
+        "casualty_hazard_pair",
+        "core_ordinary_pair",
+    }
+    if any(scenario not in valid_scenarios for scenario in hard_case_scenarios):
+        raise ValueError("易混淆场景选项无效")
 
     safety_names = [form["redSafetyName"].strip(), form["blueSafetyName"].strip()]
     include_safety = bool(form.get("includeSafety"))
@@ -151,7 +205,12 @@ def parse_render_settings(form):
             "height_spread": height_spread,
             "core_closeup_fraction": core_closeup_percent / 100,
             "target_free_fraction": target_free_percent / 100,
+            "class_coverage_fraction": [percent / 100 for percent in coverage_percent],
+            "hard_case_fraction": hard_case_percent / 100,
+            "hard_case_scenarios": hard_case_scenarios,
+            "color_noise_percent": color_noise_percent,
             "light_strength": light_strength,
+            "light_variation_percent": light_variation,
             "exposure": exposure,
             "class_names": class_names,
             "target_colors": target_colors,
@@ -379,8 +438,33 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", GUI_PORT), Handler)
-    url = f"http://127.0.0.1:{GUI_PORT}"
+    parser = argparse.ArgumentParser(description="GC-Rescue27-DataRender local GUI")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=GUI_PORT,
+        help=f"preferred local HTTP port (default: {GUI_PORT}, or GC_RESCUE_PORT)",
+    )
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+
+    server = None
+    port = args.port
+    last_port = min(65535, args.port + 99)
+    for port in range(args.port, last_port + 1):
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            break
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+    if server is None:
+        raise RuntimeError(f"端口 {args.port} 到 {last_port} 均已被占用")
+
+    url = f"http://127.0.0.1:{port}"
+    if port != args.port:
+        print(f"端口 {args.port} 已被占用，已切换到空闲端口 {port}")
     print(f"GC-Rescue27-DataRender: {url}")
     print("按 Ctrl+C 关闭 GUI")
     try:

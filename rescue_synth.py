@@ -1,12 +1,15 @@
 """Build the 2027 rescue arena and render a YOLOv5 detection dataset."""
 
 import argparse
+import colorsys
+import datetime as dt
 import hashlib
 import json
 import math
 import os
 import random
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -57,6 +60,18 @@ def hex_to_linear_rgba(color):
     return (*linear, 1.0)
 
 
+def hex_to_srgb_rgb(color):
+    value = color.lstrip("#")
+    if len(value) != 6:
+        raise ValueError(f"颜色需要使用 #RRGGBB 格式：{color}")
+    return tuple(int(value[index:index + 2], 16) / 255 for index in (0, 2, 4))
+
+
+def srgb_to_linear_rgba(rgb):
+    linear = [channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4 for channel in rgb]
+    return (*linear, 1.0)
+
+
 def apply_target_colors(config):
     target_material_names = (
         "target_ordinary_green",
@@ -75,9 +90,46 @@ def apply_target_colors(config):
         for node in material.node_tree.nodes:
             if node.type == "BSDF_PRINCIPLED":
                 node.inputs["Base Color"].default_value = rgba
-            elif node.type == "VALTORGB":
-                node.color_ramp.elements[0].color = tuple(channel * 0.94 for channel in rgba[:3]) + (rgba[3],)
-                node.color_ramp.elements[1].color = tuple(channel * 1.03 for channel in rgba[:3]) + (rgba[3],)
+            elif node.type == "VALTORGB" and node.name == "Target Color Variation":
+                node.color_ramp.elements[0].color = tuple(channel * 0.92 for channel in rgba[:3]) + (rgba[3],)
+                node.color_ramp.elements[1].color = tuple(channel * 1.05 for channel in rgba[:3]) + (rgba[3],)
+
+
+def vary_target_color(base_rgb, rng, noise_percent):
+    if noise_percent <= 0:
+        return base_rgb
+    hue, saturation, value = colorsys.rgb_to_hsv(*base_rgb)
+    strength = min(0.25, noise_percent / 100)
+    hue = (hue + rng.uniform(-0.12, 0.12) * strength) % 1.0
+    saturation = max(0.0, min(1.0, saturation + rng.uniform(-1.0, 1.0) * strength))
+    value = max(0.005, min(1.0, value + rng.uniform(-1.5, 1.5) * strength))
+    return colorsys.hsv_to_rgb(hue, saturation, value)
+
+
+def set_target_color_noise(targets, config, rng):
+    colors = [hex_to_srgb_rgb(color) for color in config.get("target_colors", [])]
+    noise_percent = float(config.get("color_noise_percent", 6.0))
+    if len(colors) != len(CLASS_SPECS):
+        return
+    for target in targets:
+        class_id = int(target.get("class_id", -1))
+        if not 0 <= class_id < len(colors) or not target.data.materials:
+            continue
+        material = target.data.materials[0]
+        if not target.get("per_instance_material"):
+            material = material.copy()
+            material.name = f"{material.name}_{target.name}"
+            target.data.materials[0] = material
+            target["per_instance_material"] = True
+        varied_rgb = vary_target_color(colors[class_id], rng, noise_percent)
+        varied_rgba = srgb_to_linear_rgba(varied_rgb)
+        material.diffuse_color = varied_rgba
+        for node in material.node_tree.nodes:
+            if node.type == "BSDF_PRINCIPLED":
+                node.inputs["Base Color"].default_value = varied_rgba
+            elif node.type == "VALTORGB" and node.name == "Target Color Variation":
+                node.color_ramp.elements[0].color = tuple(channel * 0.92 for channel in varied_rgba[:3]) + (1.0,)
+                node.color_ramp.elements[1].color = tuple(min(1.0, channel * 1.05) for channel in varied_rgba[:3]) + (1.0,)
 
 
 def add_floor_texture(material):
@@ -107,21 +159,82 @@ def add_surface_grain(material):
     links = material.node_tree.links
     shader = next(node for node in nodes if node.type == "BSDF_PRINCIPLED")
     coordinates = nodes.new("ShaderNodeTexCoord")
+    object_info = nodes.new("ShaderNodeObjectInfo")
     noise = nodes.new("ShaderNodeTexNoise")
+    noise.noise_dimensions = "4D"
     noise.inputs["Scale"].default_value = 32.0
     noise.inputs["Detail"].default_value = 2.0
+    noise.inputs["Roughness"].default_value = 0.68
+    links.new(object_info.outputs["Random"], noise.inputs["W"])
     ramp = nodes.new("ShaderNodeValToRGB")
+    ramp.name = "Target Color Variation"
     base_color = tuple(shader.inputs["Base Color"].default_value)
-    ramp.color_ramp.elements[0].color = tuple(channel * 0.94 for channel in base_color[:3]) + (base_color[3],)
-    ramp.color_ramp.elements[1].color = tuple(channel * 1.03 for channel in base_color[:3]) + (base_color[3],)
-    bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.08
-    bump.inputs["Distance"].default_value = 0.00012
+    ramp.color_ramp.elements[0].color = tuple(channel * 0.92 for channel in base_color[:3]) + (base_color[3],)
+    ramp.color_ramp.elements[1].color = tuple(channel * 1.05 for channel in base_color[:3]) + (base_color[3],)
+
+    layer_coordinates = nodes.new("ShaderNodeSeparateXYZ")
+    links.new(coordinates.outputs["Generated"], layer_coordinates.inputs["Vector"])
+    layer_frequency = nodes.new("ShaderNodeMath")
+    layer_frequency.operation = "MULTIPLY"
+    layer_frequency.inputs[1].default_value = 24.0
+    layer_pattern = nodes.new("ShaderNodeMath")
+    layer_pattern.operation = "PINGPONG"
+    layer_pattern.inputs[1].default_value = 0.5
+    links.new(layer_coordinates.outputs["Z"], layer_frequency.inputs[0])
+    layer_ramp = nodes.new("ShaderNodeValToRGB")
+    layer_ramp.color_ramp.elements[0].color = (0.68, 0.68, 0.68, 1.0)
+    layer_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
+    layer_ramp.color_ramp.elements.new(0.07).color = (1.0, 1.0, 1.0, 1.0)
+    layer_ramp.color_ramp.elements.new(0.43).color = (1.0, 1.0, 1.0, 1.0)
+    layer_ramp.color_ramp.elements.new(0.50).color = (0.68, 0.68, 0.68, 1.0)
+    layer_ramp.color_ramp.interpolation = "EASE"
+    layer_mix = nodes.new("ShaderNodeMixRGB")
+    layer_mix.blend_type = "MULTIPLY"
+    layer_mix.inputs["Fac"].default_value = 0.45
+
+    micro_noise = nodes.new("ShaderNodeTexNoise")
+    micro_noise.noise_dimensions = "4D"
+    micro_noise.inputs["Scale"].default_value = 72.0
+    micro_noise.inputs["Detail"].default_value = 2.0
+    micro_noise.inputs["Roughness"].default_value = 0.72
+    links.new(object_info.outputs["Random"], micro_noise.inputs["W"])
+    micro_bump = nodes.new("ShaderNodeBump")
+    micro_bump.inputs["Strength"].default_value = 0.15
+    micro_bump.inputs["Distance"].default_value = 0.00008
+    layer_bump = nodes.new("ShaderNodeBump")
+    layer_bump.inputs["Strength"].default_value = 0.22
+    layer_bump.inputs["Distance"].default_value = 0.00024
+    layer_warp = nodes.new("ShaderNodeMath")
+    layer_warp.operation = "SUBTRACT"
+    layer_warp.inputs[1].default_value = 0.5
+    layer_warp_amount = nodes.new("ShaderNodeMath")
+    layer_warp_amount.operation = "MULTIPLY"
+    layer_warp_amount.inputs[1].default_value = 0.06
+    layer_frequency_warped = nodes.new("ShaderNodeMath")
+    layer_frequency_warped.operation = "ADD"
+    roughness_variation = nodes.new("ShaderNodeMath")
+    roughness_variation.operation = "MULTIPLY_ADD"
+    roughness_variation.inputs[1].default_value = 0.06
+    roughness_variation.inputs[2].default_value = 0.88
+
     links.new(coordinates.outputs["Generated"], noise.inputs["Vector"])
     links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
-    links.new(ramp.outputs["Color"], shader.inputs["Base Color"])
-    links.new(noise.outputs["Fac"], bump.inputs["Height"])
-    links.new(bump.outputs["Normal"], shader.inputs["Normal"])
+    links.new(noise.outputs["Fac"], layer_warp.inputs[0])
+    links.new(layer_warp.outputs[0], layer_warp_amount.inputs[0])
+    links.new(layer_frequency.outputs[0], layer_frequency_warped.inputs[0])
+    links.new(layer_warp_amount.outputs[0], layer_frequency_warped.inputs[1])
+    links.new(layer_frequency_warped.outputs[0], layer_pattern.inputs[0])
+    links.new(layer_pattern.outputs[0], layer_ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], layer_mix.inputs["Color1"])
+    links.new(layer_ramp.outputs["Color"], layer_mix.inputs["Color2"])
+    links.new(layer_mix.outputs["Color"], shader.inputs["Base Color"])
+    links.new(coordinates.outputs["Generated"], micro_noise.inputs["Vector"])
+    links.new(micro_noise.outputs["Fac"], roughness_variation.inputs[0])
+    links.new(roughness_variation.outputs[0], shader.inputs["Roughness"])
+    links.new(micro_noise.outputs["Fac"], micro_bump.inputs["Height"])
+    links.new(layer_pattern.outputs[0], layer_bump.inputs["Height"])
+    links.new(micro_bump.outputs["Normal"], layer_bump.inputs["Normal"])
+    links.new(layer_bump.outputs["Normal"], shader.inputs["Normal"])
 
 
 def add_cube(name, location, dimensions, material, bevel=0.0):
@@ -350,11 +463,73 @@ def build_scene(include_safety_class=False):
     return targets
 
 
-def place_targets(targets, rng, include_safety_class=False):
-    occupied = []
+def targets_by_class(targets):
+    grouped = {class_id: [] for class_id in range(len(CLASS_SPECS))}
     for target in targets:
+        class_id = int(target.get("class_id", -1))
+        if class_id in grouped:
+            grouped[class_id].append(target)
+    return grouped
+
+
+def place_targets(targets, rng, include_safety_class=False, scenario=None):
+    occupied = []
+    grouped = targets_by_class(targets)
+    forced_locations = {}
+    focus_target = None
+
+    if scenario == "casualty_red_zone" and grouped[2]:
+        focus_target = rng.choice(grouped[2])
+        forced_locations[focus_target.name] = (
+            rng.choice((-1, 1)) * rng.uniform(0.12, 0.20),
+            rng.uniform(1.27, 1.37),
+        )
+    elif scenario == "hazard_blue_zone" and grouped[3]:
+        focus_target = rng.choice(grouped[3])
+        forced_locations[focus_target.name] = (
+            rng.choice((-1, 1)) * rng.uniform(0.12, 0.20),
+            rng.uniform(-1.37, -1.27),
+        )
+    elif scenario == "hazard_near_ordinary" and grouped[3] and grouped[0]:
+        focus_target = rng.choice(grouped[3])
+        ordinary_target = rng.choice(grouped[0])
+        center_x = rng.uniform(-0.65, 0.65)
+        center_y = rng.uniform(-0.65, 0.65)
+        forced_locations[focus_target.name] = (center_x - 0.035, center_y)
+        forced_locations[ordinary_target.name] = (center_x + 0.035, center_y)
+    elif scenario == "core_low_light" and grouped[1]:
+        focus_target = rng.choice(grouped[1])
+        forced_locations[focus_target.name] = (
+            rng.uniform(-0.75, 0.75),
+            rng.uniform(-0.75, 0.75),
+        )
+
+    pair_scenarios = {
+        "ordinary_casualty_pair": (0, 2),
+        "ordinary_hazard_pair": (0, 3),
+        "casualty_hazard_pair": (2, 3),
+        "core_ordinary_pair": (1, 0),
+    }
+    if scenario in pair_scenarios:
+        focus_class, companion_class = pair_scenarios[scenario]
+        if grouped[focus_class] and grouped[companion_class]:
+            focus_target = rng.choice(grouped[focus_class])
+            companion = rng.choice(grouped[companion_class])
+            center_x = rng.uniform(-0.70, 0.70)
+            center_y = rng.uniform(-0.70, 0.70)
+            angle = rng.uniform(0.0, math.tau)
+            gap = rng.uniform(0.12, 0.24)
+            offset = Vector((math.cos(angle) * gap, math.sin(angle) * gap))
+            forced_locations[focus_target.name] = (center_x - offset.x / 2, center_y - offset.y / 2)
+            forced_locations[companion.name] = (center_x + offset.x / 2, center_y + offset.y / 2)
+
+    ordered_targets = sorted(targets, key=lambda target: target.name not in forced_locations)
+    for target in ordered_targets:
         for attempt in range(300):
-            if include_safety_class and rng.random() < 0.22:
+            if target.name in forced_locations:
+                x, y = forced_locations[target.name]
+                in_safety_bay = scenario in {"casualty_red_zone", "hazard_blue_zone"}
+            elif include_safety_class and rng.random() < 0.22:
                 x = rng.choice((-1, 1)) * rng.uniform(0.055, 0.265)
                 y = rng.choice((-1, 1)) * rng.uniform(1.20, 1.43)
                 in_safety_bay = True
@@ -382,6 +557,47 @@ def place_targets(targets, rng, include_safety_class=False):
             )
             target.location.z += 0.0005 - lowest_z
             break
+    return focus_target
+
+
+def choose_coverage_focus(targets, class_image_counts, coverage_fractions, sample_count, rng,
+                          class_focus_counts=None):
+    grouped = targets_by_class(targets)
+    deficits = []
+    desired_focus_images = max(1, math.ceil(sample_count / len(CLASS_SPECS)))
+    for class_id, fraction in enumerate(coverage_fractions):
+        desired_images = math.ceil(sample_count * fraction)
+        image_deficit = max(0, desired_images - class_image_counts[class_id])
+        focus_deficit = 0
+        if class_focus_counts is not None:
+            focus_deficit = max(0, desired_focus_images - class_focus_counts[class_id])
+        deficit = image_deficit + focus_deficit
+        if deficit and grouped[class_id]:
+            deficits.append((class_id, deficit))
+
+    total_deficit = sum(deficit for _class_id, deficit in deficits)
+    if not total_deficit:
+        return None
+
+    draw = rng.uniform(0, total_deficit)
+    for class_id, deficit in deficits:
+        draw -= deficit
+        if draw <= 0:
+            return rng.choice(grouped[class_id])
+    return rng.choice(grouped[deficits[-1][0]])
+
+
+def choose_hard_case(available_scenarios, scenario_counts, target_scene_images, hard_case_fraction, rng):
+    if not available_scenarios or rng.random() >= hard_case_fraction:
+        return None
+    desired_each = max(1, math.ceil(target_scene_images * hard_case_fraction / len(available_scenarios)))
+    deficits = {
+        scenario: max(0, desired_each - scenario_counts.get(scenario, 0))
+        for scenario in available_scenarios
+    }
+    highest = max(deficits.values())
+    candidates = [scenario for scenario in available_scenarios if deficits[scenario] == highest]
+    return rng.choice(candidates)
 
 
 def set_camera_pose(camera, targets, rng, fov_degrees, estimated_height=0.75, height_spread=0.35,
@@ -415,7 +631,8 @@ def set_camera_pose(camera, targets, rng, fov_degrees, estimated_height=0.75, he
     camera.data.angle_x = math.radians(fov_degrees + rng.uniform(-4.0, 4.0))
 
 
-def set_lighting(scene, rng, light_strength=0.8):
+def set_lighting(scene, rng, light_strength=0.8, scenario=None, exposure=-0.25,
+                 variation_percent=20.0):
     lights = (
         ("arena_key_light", 90.0, 160.0),
         ("arena_fill_light", 30.0, 70.0),
@@ -428,13 +645,19 @@ def set_lighting(scene, rng, light_strength=0.8):
             rng.uniform(-1.15, 1.15),
             rng.uniform(2.0, 2.8),
         )
-        light.data.energy = rng.uniform(low_energy, high_energy) * light_strength
+        scenario_scale = 0.58 if scenario == "core_low_light" else 1.0
+        light.data.energy = rng.uniform(low_energy, high_energy) * light_strength * scenario_scale
         light.data.size = rng.uniform(1.0, 1.8)
         target = Vector((0.0, 0.0, 0.0))
         light.rotation_euler = (target - light.location).to_track_quat("-Z", "Y").to_euler()
         temperature_shift = rng.uniform(-0.025, 0.025)
         light.data.color = (1.0, 1.0 + temperature_shift, 1.0 - temperature_shift)
-    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = rng.uniform(0.24, 0.38)
+    ambient_scale = 0.58 if scenario == "core_low_light" else 1.0
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = rng.uniform(0.24, 0.38) * ambient_scale
+    variation_scale = min(1.0, max(0.0, variation_percent) / 20.0)
+    scene.view_settings.exposure = exposure + rng.uniform(-0.35, 0.35) * variation_scale
+    if scenario == "core_low_light":
+        scene.view_settings.exposure -= 0.15
 
 
 def projected_bbox(scene, camera, obj):
@@ -593,6 +816,55 @@ def write_dataset_yaml(output_dir, class_names):
     (output_dir / "classes.txt").write_text(names + "\n", encoding="utf-8")
 
 
+def write_json_atomic(path, value):
+    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    temporary_path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary_path.replace(path)
+
+
+def source_revision():
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, check=True,
+            capture_output=True, text=True, timeout=3,
+        )
+        revision = result.stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain"], cwd=ROOT, check=True,
+            capture_output=True, text=True, timeout=3,
+        )
+        dirty = bool(status.stdout.strip())
+        return {"git_revision": revision, "working_tree_dirty": dirty}
+    except (OSError, subprocess.SubprocessError):
+        return {"git_revision": None, "working_tree_dirty": None}
+
+
+def dataset_inventory(output_dir, class_names):
+    split_images = {}
+    split_label_files = {}
+    class_instances = [0] * len(class_names)
+    for split in ("train", "val", "test"):
+        image_dir = output_dir / "images" / split
+        label_dir = output_dir / "labels" / split
+        split_images[split] = sum(1 for path in image_dir.iterdir() if path.is_file()) if image_dir.is_dir() else 0
+        label_files = list(label_dir.glob("*.txt")) if label_dir.is_dir() else []
+        split_label_files[split] = len(label_files)
+        for label_path in label_files:
+            for line in label_path.read_text(encoding="utf-8").splitlines():
+                fields = line.split()
+                if fields:
+                    class_id = int(fields[0])
+                    if 0 <= class_id < len(class_instances):
+                        class_instances[class_id] += 1
+    return {
+        "images_by_split": split_images,
+        "label_files_by_split": split_label_files,
+        "instances_by_class": {
+            name: class_instances[class_id] for class_id, name in enumerate(class_names)
+        },
+    }
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=200, help="number of rendered images")
@@ -659,6 +931,7 @@ def render_dataset(args, targets, preview_only=False):
         scene.eevee.taa_render_samples = max(1, args.samples_per_pixel)
         if requested_engine == "CYCLES":
             print("Cycles 不可用，已自动切换到 EEVEE", flush=True)
+    effective_engine = scene.render.engine
     scene.view_settings.exposure = float(config.get("exposure", -0.25))
     scene.render.threads_mode = "FIXED"
     scene.render.threads = max(1, os.cpu_count() or 1)
@@ -667,15 +940,92 @@ def render_dataset(args, targets, preview_only=False):
     camera = scene.camera
     sample_count = 1 if preview_only else args.samples
     project_name = str(config.get("project_name", output_dir.name))
+    run_started_at = dt.datetime.now(dt.timezone.utc).isoformat()
+    metadata_path = output_dir / "run_metadata.json"
     project_slug = "".join(character for character in project_name if character.isalnum() or character in "-_.")
     project_slug = project_slug.strip("._") or "rescue"
     core_closeup_fraction = float(config.get("core_closeup_fraction", 0.4))
     target_free_fraction = float(config.get("target_free_fraction", 0.1))
+    coverage_fractions = [float(value) for value in config.get("class_coverage_fraction", [0.55, 0.55, 0.55, 0.70])]
+    hard_case_fraction = float(config.get("hard_case_fraction", 0.25))
+    hard_case_scenarios = list(config.get("hard_case_scenarios", []))
+    valid_scenarios = {
+        "casualty_red_zone", "hazard_blue_zone", "hazard_near_ordinary", "core_low_light",
+        "ordinary_casualty_pair", "ordinary_hazard_pair", "casualty_hazard_pair",
+        "core_ordinary_pair",
+    }
+    if (len(coverage_fractions) != len(CLASS_SPECS)
+            or any(not 0.0 <= value <= 1.0 for value in coverage_fractions)
+            or not 0.0 <= hard_case_fraction <= 0.6
+            or any(scenario not in valid_scenarios for scenario in hard_case_scenarios)):
+        raise SystemExit("Invalid class coverage or hard-case sampling settings")
     if not 0.0 <= core_closeup_fraction <= 1.0 or not 0.0 <= target_free_fraction <= 1.0:
         raise SystemExit("core_closeup_fraction and target_free_fraction must be between 0 and 1")
-    core_targets = [target for target in targets if int(target.get("class_id", -1)) == 1]
-    if not core_targets and core_closeup_fraction:
-        print("No core_supply object found; core close-up sampling is disabled", flush=True)
+    grouped_targets = targets_by_class(targets)
+    scenario_requirements = {
+        "casualty_red_zone": (2,),
+        "hazard_blue_zone": (3,),
+        "hazard_near_ordinary": (0, 3),
+        "core_low_light": (1,),
+        "ordinary_casualty_pair": (0, 2),
+        "ordinary_hazard_pair": (0, 3),
+        "casualty_hazard_pair": (2, 3),
+        "core_ordinary_pair": (0, 1),
+    }
+    available_scenarios = [
+        scenario for scenario in hard_case_scenarios
+        if all(grouped_targets[class_id] for class_id in scenario_requirements[scenario])
+    ]
+    target_image_budget = 1 if preview_only else max(1, math.ceil(sample_count * (1.0 - target_free_fraction)))
+    class_image_counts = [0] * len(class_names)
+    class_instance_counts = [0] * len(class_names)
+    class_focus_counts = [0] * len(CLASS_SPECS)
+    class_closeup_counts = [0] * len(CLASS_SPECS)
+    class_box_sizes = [[] for _ in class_names]
+    class_scale_counts = [{"small": 0, "medium": 0, "large": 0} for _ in class_names]
+    combination_counts = {}
+    split_counts = {"train": 0, "val": 0}
+    empty_label_images = 0
+    empty_label_images_by_split = {"train": 0, "val": 0}
+    scenario_counts = {scenario: 0 for scenario in available_scenarios}
+    rendered_count = 0
+    skipped_count = 0
+    target_scene_images = 0
+
+    generator_path = Path(__file__).resolve()
+    try:
+        generator_sha256 = hashlib.sha256(generator_path.read_bytes()).hexdigest()
+    except OSError:
+        generator_sha256 = None
+    revision = source_revision()
+    effective_config = {
+        **config,
+        "samples": sample_count,
+        "seed": args.seed,
+        "fov": args.fov,
+        "samples_per_pixel": args.samples_per_pixel,
+        "output_dir": str(output_dir),
+        "overwrite": args.overwrite,
+        "reuse_scene": args.reuse_scene,
+    }
+    run_metadata = {
+        "status": "running",
+        "project": project_name,
+        "started_at_utc": run_started_at,
+        "requested_images": sample_count,
+        "requested_renderer": requested_engine,
+        "effective_renderer": effective_engine,
+        "blender_version": bpy.app.version_string,
+        "generator": {
+            "file": generator_path.name,
+            "sha256": generator_sha256,
+            **revision,
+        },
+        "configuration": effective_config,
+        "output_inventory_before_run": dataset_inventory(output_dir, class_names),
+    }
+    if not preview_only:
+        write_json_atomic(metadata_path, run_metadata)
 
     for index in range(sample_count):
         seed_material = f"{args.seed}:{project_name}:{index}".encode("utf-8")
@@ -687,19 +1037,26 @@ def render_dataset(args, targets, preview_only=False):
             image_path = output_dir / f"preview{suffix}"
             label_path = output_dir / "preview.txt"
         else:
-            split = "val" if index % 5 == 0 else "train"
+            # Keep adjacent samples from the same deterministic batch together.
+            split = "val" if (index // 10) % 5 == 0 else "train"
             filename = f"{project_slug}_{index + 1:06d}"
             image_path = output_dir / "images" / split / f"{filename}{suffix}"
             label_path = output_dir / "labels" / split / f"{filename}.txt"
             if image_path.exists() and label_path.exists() and not args.overwrite:
+                skipped_count += 1
                 continue
 
-        place_targets(targets, rng, config.get("include_safety_class", False))
         target_free = not preview_only and rng.random() < target_free_fraction
-        core_closeup = (
-            not target_free and bool(core_targets)
-            and rng.random() < core_closeup_fraction
-        )
+        scenario = None
+        if not target_free and available_scenarios:
+            scenario = choose_hard_case(
+                available_scenarios, scenario_counts, target_scene_images,
+                hard_case_fraction, rng,
+            )
+        if scenario is not None:
+            scenario_counts[scenario] += 1
+        scenario_focus = place_targets(targets, rng, config.get("include_safety_class", False), scenario)
+        set_target_color_noise(targets, config, rng)
         if target_free:
             for target in targets:
                 target.hide_render = True
@@ -708,14 +1065,40 @@ def render_dataset(args, targets, preview_only=False):
             for target in targets:
                 target.hide_render = False
             focus_location = None
-        focus_target = rng.choice(core_targets) if core_closeup else None
+        if target_free:
+            focus_target = None
+            core_closeup = False
+        elif scenario is not None:
+            focus_target = scenario_focus
+            core_closeup = scenario in {"core_low_light"} or rng.random() < core_closeup_fraction
+        else:
+            focus_target = choose_coverage_focus(targets, class_image_counts, coverage_fractions,
+                                                 target_image_budget, rng,
+                                                 class_focus_counts)
+            if focus_target is None:
+                focus_target = rng.choice(targets) if targets else None
+            focus_class = int(focus_target.get("class_id", -1)) if focus_target else -1
+            if 0 <= focus_class < len(CLASS_SPECS):
+                class_focus_counts[focus_class] += 1
+                closeup_ratio = class_closeup_counts[focus_class] / class_focus_counts[focus_class]
+                core_closeup = closeup_ratio < core_closeup_fraction or rng.random() < core_closeup_fraction * 0.35
+            else:
+                core_closeup = rng.random() < core_closeup_fraction
+        if scenario is not None and focus_target is not None:
+            focus_class = int(focus_target.get("class_id", -1))
+            if 0 <= focus_class < len(CLASS_SPECS):
+                class_focus_counts[focus_class] += 1
         set_camera_pose(camera, targets, rng, args.fov,
                         float(config.get("camera_height", 0.75)),
                         float(config.get("height_spread", 0.35)),
                         focus_target=focus_target,
                         focus_location=focus_location,
                         closeup=core_closeup)
-        set_lighting(scene, rng, float(config.get("light_strength", 0.8)))
+        set_lighting(
+            scene, rng, float(config.get("light_strength", 0.8)), scenario,
+            float(config.get("exposure", -0.25)),
+            float(config.get("light_variation_percent", 20.0)),
+        )
         scene.render.filepath = str(image_path.with_suffix(""))
         try:
             bpy.ops.render.render(write_still=True)
@@ -724,12 +1107,99 @@ def render_dataset(args, targets, preview_only=False):
                 target.hide_render = False
         visible_targets = [] if target_free else targets
         labels = projected_labels(scene, visible_targets, config.get("include_safety_class", False), class_names)
+        rendered_count += 1
+        if not target_free:
+            target_scene_images += 1
+        if not target_free and core_closeup and focus_target is not None:
+            focus_class = int(focus_target.get("class_id", -1))
+            if 0 <= focus_class < len(CLASS_SPECS):
+                class_closeup_counts[focus_class] += 1
+        image_classes = set()
+        for class_id, _x, _y, box_width, box_height in labels:
+            image_classes.add(class_id)
+            class_instance_counts[class_id] += 1
+            scale = min(320 / scene.render.resolution_x, 320 / scene.render.resolution_y)
+            box_width_320 = box_width * scene.render.resolution_x * scale
+            box_height_320 = box_height * scene.render.resolution_y * scale
+            class_box_sizes[class_id].append((box_width_320, box_height_320))
+            longest_side = max(box_width_320, box_height_320)
+            bucket = "small" if longest_side < 32 else ("medium" if longest_side < 96 else "large")
+            class_scale_counts[class_id][bucket] += 1
+        for class_id in image_classes:
+            class_image_counts[class_id] += 1
+        if not labels:
+            empty_label_images += 1
+            empty_label_images_by_split[split] = empty_label_images_by_split.get(split, 0) + 1
+        for first_index, first_class in enumerate(sorted(image_classes)):
+            for second_class in sorted(image_classes)[first_index + 1:]:
+                key = f"{class_names[first_class]} + {class_names[second_class]}"
+                combination_counts[key] = combination_counts.get(key, 0) + 1
+        split_counts[split] = split_counts.get(split, 0) + 1
         label_path.write_text(
             "".join(f"{class_id} {x:.6f} {y:.6f} {width:.6f} {height:.6f}\n" for class_id, x, y, width, height in labels),
             encoding="utf-8",
         )
-        sample_kind = "target-free" if target_free else ("core close-up" if core_closeup else "full scene")
+        sample_kind = "target-free" if target_free else (scenario or ("core close-up" if core_closeup else "full scene"))
         print(f"[{index + 1}/{sample_count}] {split}/{image_path.name}: {len(labels)} labels ({sample_kind})")
+
+    if not preview_only:
+        classes_report = []
+        for class_id, class_name in enumerate(class_names):
+            sizes = class_box_sizes[class_id]
+            classes_report.append({
+                "class_id": class_id,
+                "name": class_name,
+                "target_image_coverage": coverage_fractions[class_id] if class_id < len(CLASS_SPECS) else None,
+                "visible_images": class_image_counts[class_id],
+                "actual_coverage": round(
+                    class_image_counts[class_id]
+                    / max(1, target_scene_images if class_id < len(CLASS_SPECS) else rendered_count),
+                    4,
+                ),
+                "instances": class_instance_counts[class_id],
+                "box_size_320px": {
+                    "count": len(sizes),
+                    "width_min": round(min((size[0] for size in sizes), default=0), 2),
+                    "width_median": round(sorted(size[0] for size in sizes)[len(sizes) // 2], 2) if sizes else 0,
+                    "height_min": round(min((size[1] for size in sizes), default=0), 2),
+                    "height_median": round(sorted(size[1] for size in sizes)[len(sizes) // 2], 2) if sizes else 0,
+                },
+                "scale_buckets_320px": class_scale_counts[class_id],
+                "focused_images": class_focus_counts[class_id] if class_id < len(CLASS_SPECS) else None,
+                "focused_closeups": class_closeup_counts[class_id] if class_id < len(CLASS_SPECS) else None,
+            })
+        report = {
+            "project": project_name,
+            "seed": args.seed,
+            "requested_images": sample_count,
+            "rendered_images": rendered_count,
+            "skipped_existing_images": skipped_count,
+            "target_scene_images": target_scene_images,
+            "empty_label_images": empty_label_images,
+            "empty_label_images_by_split": empty_label_images_by_split,
+            "coverage_denominator": {
+                "physical_targets": "rendered images with targets placed",
+                "safety_zones": "all rendered images",
+            },
+            "classes": classes_report,
+            "hard_case_fraction": hard_case_fraction,
+            "hard_case_scenarios_selected": scenario_counts,
+            "combination_images": combination_counts,
+            "split_images": split_counts,
+            "box_dimensions_reference": "320px letterboxed input; widths and heights are approximate pixel extents",
+        }
+        write_json_atomic(output_dir / "sampling_report.json", report)
+        run_metadata.update({
+            "status": "completed",
+            "completed_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "rendered_images_this_run": rendered_count,
+            "skipped_existing_images_this_run": skipped_count,
+            "sampling_report": "sampling_report.json",
+            "output_inventory_after_run": dataset_inventory(output_dir, class_names),
+        })
+        write_json_atomic(metadata_path, run_metadata)
+        print("Run metadata:", metadata_path, flush=True)
+        print("Sampling report:", output_dir / "sampling_report.json", flush=True)
 
 
 def main():

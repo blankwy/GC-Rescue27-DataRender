@@ -14,21 +14,29 @@
 python3 gui.py
 ```
 
-GUI 会在浏览器打开 `http://127.0.0.1:8765`。在界面中填写项目名称和合成参数，点击“测试渲染”查看单张图像及 YOLO 标签框，再点击“开始生成”创建正式数据集。详细步骤见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
+默认从本地端口 `8765` 启动。如果端口被占用，程序会顺延查找后续 99 个端口并打印实际地址。也可以指定起始端口：
+
+```bash
+python3 gui.py --port 8770
+```
+
+环境变量 `GC_RESCUE_PORT` 也可设置默认起始端口，命令行 `--port` 优先。GUI 会打开实际监听地址。在界面中填写项目名称和合成参数，点击“测试渲染”查看单张图像及 YOLO 标签框，再点击“开始生成”创建正式数据集。详细步骤见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
 
 ## 项目输出
 
-每个项目写入 `projects/项目名称/`。目录已存在时工具会停止并提示换一个名称，防止覆盖已有数据。正式项目包括参数快照、Blender 场景和 YOLO 数据集。选择勘智导出时，另在 `projects/` 下创建带项目名前缀的 ZIP。
+每个项目写入 `projects/项目名称/`。目录已存在时工具会停止并提示换一个名称，防止覆盖已有数据。正式项目包括参数快照、Blender 场景、YOLO 数据集、`sampling_report.json` 和 `run_metadata.json`。元数据记录 UTC 时间、Blender 版本、请求和实际采用的渲染器、完整有效参数、生成器 SHA-256、Git revision，以及各 split 图片/标注数量和各类别实例数。开始时先写入 `running` 状态，完整结束后改为 `completed`，因此中断项目可直接识别。选择勘智导出时，另在 `projects/` 下创建带项目名前缀的 ZIP。
 
 ```text
 projects/
   demo-run/
     generation_config.json
+    run_metadata.json
     rescue_arena.blend
     data.yaml
     classes.txt
     images/{train,val,test}/
     labels/{train,val,test}/
+    sampling_report.json
   demo-run__dataset.zip
 ```
 
@@ -41,6 +49,8 @@ projects/
 安全区类别只标注相机射线实际可见的彩色垫片区域。被围栏遮挡或画面外可见比例不足 35% 时会跳过标签，框不会套住整块安全区地面。安全区框仍可能与区域内物资框重叠。
 
 类别 ID 顺序写入 `data.yaml` 与 `classes.txt`。YOLO 标签采用归一化的 `class_id x_center y_center width height` 格式。普通目标框根据网格真实顶点投影，安全区框根据射线命中的可见彩色垫片生成。
+
+GUI 的“类别覆盖与易混淆场景”可以设置普通物资、核心目标、伤员和危险目标在含目标图像中的覆盖目标。渲染时会根据已生成标签的类别缺口调整后续相机关注点，尽量补足较少类别。各类目标的近景比例会分别统计，避免只有某一种目标有近景。颜色扰动在每个类别的基准色附近独立变化，用于模拟同类物块的耗材色差，不跨越其他类别的典型色。光照变化幅度会同时改变每张图的灯光能量、环境亮度和曝光。橘色目标进入红安全区、浅蓝目标进入蓝安全区、不同类别目标成对靠近和核心目标处于较暗光照等场景可单独启用。每次生成结束后检查 `sampling_report.json` 中的全部类别（含红蓝安全区）实例数、空标签图数量、类别组合、尺度分布、实际覆盖率和困难场景计数。
 
 ## 分辨率
 
